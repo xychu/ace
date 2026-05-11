@@ -10,9 +10,9 @@ import time
 import random
 from datetime import datetime
 import openai
-from logger import log_llm_call, log_problematic_request
+from ace.logger import log_llm_call, log_problematic_request
 
-def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_tokens=4096, log_dir=None,
+def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_tokens=8192, log_dir=None,
                    sleep_seconds=15, retries_on_timeout=1000, attempt=1, use_json_mode=False):
     """
     Make a timed LLM call with error handling and retry logic.
@@ -47,8 +47,11 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
     """
     start_time = time.time()
     prompt_time = time.time()
-    
-    print(f"[{role.upper()}] Starting call {call_id}...")
+
+    prompt_chars = len(prompt)
+    prompt_lines = prompt.count('\n') + 1
+    print(f"[{role.upper()}] Starting call {call_id} | model={model} | "
+          f"prompt={prompt_chars} chars, ~{prompt_lines} lines, max_tokens={max_tokens}")
     
     # Check if we're using API key mixer for dynamic key rotation on retries
     using_key_mixer = False
@@ -113,11 +116,20 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
             return response_content, call_info
             
         except Exception as e:
+            error_elapsed = time.time() - start_time
+
             # Check for both timeout and rate limit errors
             is_timeout = any(k in str(e).lower() for k in ["timeout", "timed out", "connection"])
             is_rate_limit = any(k in str(e).lower() for k in ["rate limit", "429", "rate_limit_exceeded"])
             is_empty_response = "empty response" in str(e).lower() or "api returned none content" in str(e).lower()
-            
+
+            # Enhanced error logging
+            print(f"[{role.upper()}] Call {call_id} ERROR after {error_elapsed:.1f}s | "
+                  f"type={type(e).__name__} | timeout={is_timeout} | rate_limit={is_rate_limit} | "
+                  f"server_error=checking...")
+            print(f"[{role.upper()}]   Error message: {str(e)[:300]}")
+            print(f"[{role.upper()}]   Prompt size: {len(prompt)} chars | model={model} | attempt={attempt}")
+
             # Check for server errors (500, 502, 503, etc.) that should be retried
             is_server_error = False
             if hasattr(e, 'response'):
@@ -128,20 +140,22 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
                         print(f"[{role.upper()}] Server error detected: HTTP {status_code}")
                 except:
                     pass
-            
+
             # Also check for 500 errors in the error message itself
             if any(k in str(e).lower() for k in ["500 internal server error", "internal server error", "502 bad gateway", "503 service unavailable"]):
                 is_server_error = True
                 print(f"[{role.upper()}] Server error detected in message: {str(e)[:100]}...")
-            
+
             # Also check for specific OpenAI exceptions
             if hasattr(openai, 'RateLimitError') and isinstance(e, openai.RateLimitError):
                 is_rate_limit = True
-            
+
             # Check for OpenAI InternalServerError
             if hasattr(openai, 'InternalServerError') and isinstance(e, openai.InternalServerError):
                 is_server_error = True
                 print(f"[{role.upper()}] OpenAI InternalServerError detected")
+
+            print(f"[{role.upper()}]   server_error={is_server_error}")
             
             # Debug empty response issues
             if is_empty_response:
@@ -240,8 +254,8 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
                     base_sleep = sleep_seconds
                 jitter = random.uniform(0.5, 1.5)  # Add jitter to avoid thundering herd
                 sleep_time = base_sleep * jitter
-                print(f"[{role.upper()}] Call {call_id} {error_type}, sleeping {sleep_time:.1f}s then retrying "
-                      f"({attempt}/{retries_on_timeout})...")
+                print(f"[{role.upper()}] Call {call_id} {error_type} after {error_elapsed:.1f}s, "
+                      f"sleeping {sleep_time:.1f}s then retrying ({attempt}/{retries_on_timeout})...")
                 time.sleep(sleep_time)
                 continue
             

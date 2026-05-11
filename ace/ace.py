@@ -14,9 +14,9 @@ from datetime import datetime
 from typing import Dict, List, Tuple, Optional, Any
 
 from .core import Generator, Reflector, Curator, BulletpointAnalyzer
-from playbook_utils import *
-from logger import *
-from utils import *
+from ace.playbook_utils import *
+from ace.logger import *
+from ace.utils import *
 
 
 class ACE:
@@ -36,7 +36,7 @@ class ACE:
         generator_model: str,
         reflector_model: str,
         curator_model: str,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         initial_playbook: Optional[str] = None,
         use_bulletpoint_analyzer: bool = False,
         bulletpoint_analyzer_threshold: float = 0.90

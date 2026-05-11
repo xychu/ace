@@ -26,8 +26,8 @@ def initialize_clients(api_provider):
         if not api_key:
             raise ValueError("Together api key not found in environment variables")
     elif api_provider == "openai":
-        # Use OpenAI API
-        base_url = "https://api.openai.com/v1"
+        # Use OpenAI-compatible API (supports custom base_url via env vars)
+        base_url = os.getenv('OPENAI_BASE_URL') or os.getenv('OPENAI_API_BASE') or "https://api.openai.com/v1"
         api_key = os.getenv('OPENAI_API_KEY', '')
         if not api_key:
             raise ValueError("OpenAI api key not found in environment variables")
@@ -41,12 +41,19 @@ def initialize_clients(api_provider):
         raise ValueError(
             f"Invalid api_provider name: {api_provider}. Must be 'sambanova', 'together', 'openai', or 'commonstack'"
         )
-        
-    generator_client = openai.OpenAI(api_key=api_key, base_url=base_url)
-    reflector_client = openai.OpenAI(api_key=api_key, base_url=base_url)
-    curator_client = openai.OpenAI(api_key=api_key, base_url=base_url)
-    
-    print(f"Using {api_provider} API for all models")
+
+    print(f"[LLM] Initializing clients: provider={api_provider}, base_url={base_url}, "
+          f"api_key={api_key[:8]}...{api_key[-4:] if len(api_key) > 12 else '***'}")
+
+    # Use 120s timeout (default OpenAI SDK is 600s which is too long for debugging)
+    request_timeout = float(os.getenv("LLM_REQUEST_TIMEOUT", "120"))
+    print(f"[LLM] HTTP request timeout: {request_timeout}s (override via LLM_REQUEST_TIMEOUT env var)")
+
+    generator_client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
+    reflector_client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
+    curator_client = openai.OpenAI(api_key=api_key, base_url=base_url, timeout=request_timeout)
+
+    print(f"Using {api_provider} API for all models (base_url={base_url})")
     return generator_client, reflector_client, curator_client
 
 def get_section_slug(section_name):
@@ -200,7 +207,7 @@ def evaluate_single_test_sample(args_tuple, data_processor) -> Tuple[Dict, str]:
 
 
 def evaluate_test_set(data_processor, generator, playbook, test_samples,
-                      max_tokens=4096, log_dir=None, max_workers=20, 
+                      max_tokens=8192, log_dir=None, max_workers=20,
                       use_json_mode=False) -> Tuple[Dict, Dict]:
     """
     Parallel evaluation of test set - task-agnostic implementation.

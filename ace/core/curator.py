@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 from ..prompts.curator import CURATOR_PROMPT, CURATOR_PROMPT_NO_GT
-from playbook_utils import extract_json_from_text, apply_curator_operations
-from logger import log_curator_operation_diff, log_curator_failure
-from llm import timed_llm_call
+from ace.playbook_utils import extract_json_from_text, apply_curator_operations
+from ace.logger import log_curator_operation_diff, log_curator_failure
+from ace.llm import timed_llm_call
 
 class Curator:
     """
@@ -17,20 +17,26 @@ class Curator:
     merging, and deleting bullets based on reflection feedback.
     """
     
-    def __init__(self, api_client, api_provider, model: str, max_tokens: int = 4096):
+    def __init__(self, api_client, api_provider, model: str, max_tokens: int = 8192,
+                 prompt_template: Optional[str] = None,
+                 prompt_template_no_gt: Optional[str] = None):
         """
         Initialize the Curator agent.
-        
+
         Args:
             api_client: OpenAI client for LLM calls
             api_provider: API provider for LLM calls
             model: Model name to use for curation
             max_tokens: Maximum tokens for curation
+            prompt_template: Custom prompt template with GT (uses CURATOR_PROMPT if None)
+            prompt_template_no_gt: Custom prompt template without GT (uses CURATOR_PROMPT_NO_GT if None)
         """
         self.api_client = api_client
         self.api_provider = api_provider
         self.model = model
         self.max_tokens = max_tokens
+        self.prompt_template = prompt_template or CURATOR_PROMPT
+        self.prompt_template_no_gt = prompt_template_no_gt or CURATOR_PROMPT_NO_GT
     
     def curate(
         self,
@@ -72,7 +78,7 @@ class Curator:
         
         # Select the appropriate prompt
         if use_ground_truth:
-            prompt = CURATOR_PROMPT.format(
+            prompt = self.prompt_template.format(
                 current_step=current_step,
                 total_samples=total_samples,
                 token_budget=token_budget,
@@ -82,7 +88,7 @@ class Curator:
                 question_context=question_context
             )
         else:
-            prompt = CURATOR_PROMPT_NO_GT.format(
+            prompt = self.prompt_template_no_gt.format(
                 current_step=current_step,
                 total_samples=total_samples,
                 token_budget=token_budget,
