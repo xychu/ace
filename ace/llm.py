@@ -8,25 +8,28 @@ This file contains the LLM class for the project.
 """
 import time
 import random
+import os
 from datetime import datetime
 import openai
 from ace.logger import log_llm_call, log_problematic_request
 
 def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_tokens=8192, log_dir=None,
-                   sleep_seconds=15, retries_on_timeout=1000, attempt=1, use_json_mode=False):
+                   sleep_seconds=15, retries_on_timeout=1000, attempt=1, use_json_mode=False, images=None,
+                   enable_thinking=False):
     """
     Make a timed LLM call with error handling and retry logic.
-    
+
     EMPTY RESPONSE HANDLING STRATEGY:
     - Training calls (call_id starts with 'train_'): Skip the entire training sample
     - Test calls (call_id starts with 'test_'): Mark as incorrect (return wrong answers)
     - All empty responses are logged to problematic_requests/ for SambaNova support analysis
-    
+
     For test calls specifically: Returns "INCORRECT_DUE_TO_EMPTY_RESPONSE" repeated 4 times
     (comma-separated) to handle the 4-question format used in financial NER evaluation.
-    
+
     Args:
         client: API client
+        api_provider: API provider for LLM calls
         model: Model name to use
         prompt: Text prompt to send
         role: Role for logging (generator, reflector, curator)
@@ -37,16 +40,24 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
         retries_on_timeout: Maximum number of retries for timeouts/rate limits/empty responses
         attempt: Current attempt number (for recursive calls)
         use_json_mode: Whether to use JSON mode for structured output
-    
+        images: Optional list of OpenAI content blocks for multimodal input (e.g., [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,..."}}])
+        enable_thinking: Whether to enable Qwen3 thinking mode (default False)
+
     Returns:
         tuple: (response_text, call_info_dict)
-        
+
     Special return values for empty responses:
         - Training: ("INCORRECT_DUE_TO_EMPTY_RESPONSE, INCORRECT_DUE_TO_EMPTY_RESPONSE, ...", call_info)
         - Testing: ("INCORRECT_DUE_TO_EMPTY_RESPONSE, INCORRECT_DUE_TO_EMPTY_RESPONSE, ...", call_info)
     """
     start_time = time.time()
     prompt_time = time.time()
+
+    # Allow env var overrides for retry behavior
+    if sleep_seconds is None:
+        sleep_seconds = float(os.getenv("LLM_SLEEP_SECONDS", "15"))
+    if retries_on_timeout is None:
+        retries_on_timeout = int(os.getenv("LLM_RETRIES_ON_TIMEOUT", "1000"))
 
     prompt_chars = len(prompt)
     prompt_lines = prompt.count('\n') + 1
@@ -67,13 +78,38 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
             else:
                 max_tokens_key = "max_tokens"
 
+            # Build content - multimodal if images provided, otherwise plain text
+            if images:
+                content = [{"type": "text", "text": prompt}]
+                content.extend(images)
+            else:
+                content = prompt
+
+            # Build extra_body — conditionally include thinking-related params
+            extra_body = {
+                "repetition_penalty": 1.05,
+                "presence_penalty": 0.1,
+                "frequency_penalty": 0.1,
+            }
+            # Track if we're using thinking mode for fallback logic
+            using_thinking = enable_thinking
+            if enable_thinking:
+                extra_body["enable_thinking"] = True
+                extra_body["thinking_temperature"] = 0.6
+                extra_body["chat_template_kwargs"] = {"thinking_budget": 4096}
+            else:
+                extra_body["enable_thinking"] = False
+                # vLLM Qwen3: chat_template_kwargs controls thinking at template level
+                extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+
             api_params = {
                 "model": model,
-                "messages": [{"role": "user", "content": prompt}],
+                "messages": [{"role": "user", "content": content}],
                 "temperature": 0.0,
-                max_tokens_key: max_tokens
+                max_tokens_key: max_tokens,
+                "extra_body": extra_body,
             }
-            
+
             # Add JSON mode if requested
             if use_json_mode:
                 api_params["response_format"] = {"type": "json_object"}
@@ -88,9 +124,20 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
             response_time = time.time()
             total_time = response_time - start_time
             response_content = response.choices[0].message.content
-            
+
+            # Check for reasoning field (Qwen3 thinking mode)
+            # Some servers ignore enable_thinking=False and always produce reasoning
+            reasoning_content = getattr(response.choices[0].message, 'reasoning', None) or \
+                               getattr(response.choices[0].message, 'reasoning_content', None)
+
             if response_content is None:
-                raise Exception("API returned None content")
+                if reasoning_content:
+                    # Model produced thinking but no content — use reasoning as response
+                    print(f"[{role.upper()}] WARN: content=None but reasoning={len(reasoning_content)} chars "
+                          f"(finish_reason={response.choices[0].finish_reason}), using reasoning as response")
+                    response_content = reasoning_content
+                else:
+                    raise Exception("API returned None content")
             
             call_info = {
                 "role": role,
@@ -175,9 +222,26 @@ def timed_llm_call(client, api_provider, model, prompt, role, call_id, max_token
                     if hasattr(e.response, 'content'):
                         print(f"📝 Raw response content: {e.response.content}")
                 print("-" * 60)
-                
+
+                # Thinking mode fallback: retry without thinking if thinking mode failed
+                if using_thinking and is_empty_response:
+                    print(f"[{role.upper()}] Thinking mode failed, falling back to non-thinking mode...")
+                    # Rebuild extra_body without thinking
+                    extra_body = {
+                        "repetition_penalty": 1.05,
+                        "presence_penalty": 0.1,
+                        "frequency_penalty": 0.1,
+                        "enable_thinking": False,
+                        "chat_template_kwargs": {"enable_thinking": False},
+                    }
+                    api_params["extra_body"] = extra_body
+                    using_thinking = False
+                    # Reset attempt counter for fallback
+                    attempt = 0
+                    continue
+
                 # Log problematic requests for SambaNova support
-                log_problematic_request(call_id, prompt, model, api_params, e, log_dir, using_key_mixer, 
+                log_problematic_request(call_id, prompt, model, api_params, e, log_dir, using_key_mixer,
                                        client if using_key_mixer else None)
             
             # For empty responses, we handle differently based on context

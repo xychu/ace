@@ -191,7 +191,11 @@ def evaluate_single_test_sample(args_tuple, data_processor) -> Tuple[Dict, str]:
             log_dir=log_dir
         )
 
-        final_answer = extract_answer(gen_response)
+        final_answer = (
+            data_processor.extract_answer(gen_response)
+            if hasattr(data_processor, 'extract_answer')
+            else extract_answer(gen_response)
+        )
         is_correct = data_processor.answer_is_correct(final_answer, target)
 
         return {
@@ -207,7 +211,7 @@ def evaluate_single_test_sample(args_tuple, data_processor) -> Tuple[Dict, str]:
 
 
 def evaluate_test_set(data_processor, generator, playbook, test_samples,
-                      max_tokens=8192, log_dir=None, max_workers=20,
+                      max_tokens=8192, log_dir=None, max_workers=32,
                       use_json_mode=False) -> Tuple[Dict, Dict]:
     """
     Parallel evaluation of test set - task-agnostic implementation.
@@ -257,20 +261,23 @@ def evaluate_test_set(data_processor, generator, playbook, test_samples,
                 continue
 
             if result and result["success"]:
-                results["correct"] += (1 if result["is_correct"] else 0)
-                results["total"] += 1
-                results["answers"].append(result["final_answer"])
-                results["targets"].append(result["target"])
-                
-                if not result["is_correct"]:
-                    results["errors"].append({
-                        "index": result["index"],
-                        "prediction": result["final_answer"],
-                        "ground_truth": result["target"]
-                    })
-                
-                if result["final_answer"] == "No final answer found":
-                    results["no_answer"] += 1
+                is_correct = result["is_correct"]
+                # is_correct can be None (skipped sample) — exclude from counts
+                if is_correct is not None:
+                    results["correct"] += (1 if is_correct else 0)
+                    results["total"] += 1
+                    results["answers"].append(result["final_answer"])
+                    results["targets"].append(result["target"])
+
+                    if not is_correct:
+                        results["errors"].append({
+                            "index": result["index"],
+                            "prediction": result["final_answer"],
+                            "ground_truth": result["target"]
+                        })
+
+                    if result["final_answer"] == "No final answer found":
+                        results["no_answer"] += 1
 
             if i % 50 == 0:
                 curr_acc = results["correct"] / results["total"] if results["total"] > 0 else 0

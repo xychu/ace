@@ -47,7 +47,10 @@ class Reflector:
         use_ground_truth: bool = True,
         use_json_mode: bool = False,
         call_id: str = "reflect",
-        log_dir: Optional[str] = None
+        log_dir: Optional[str] = None,
+        sleep_seconds: Optional[float] = None,
+        retries_on_timeout: Optional[int] = None,
+        enable_thinking: bool = False,
     ) -> Tuple[str, List[Dict[str, str]], Dict[str, Any]]:
         """
         Analyze the generator's output and tag bullets.
@@ -95,7 +98,10 @@ class Reflector:
             call_id=call_id,
             max_tokens=self.max_tokens,
             log_dir=log_dir,
-            use_json_mode=use_json_mode
+            sleep_seconds=sleep_seconds,
+            retries_on_timeout=retries_on_timeout,
+            use_json_mode=use_json_mode,
+            enable_thinking=enable_thinking,
         )
         
         # Extract bullet tags

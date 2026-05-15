@@ -41,11 +41,16 @@ class Generator:
         reflection: str = "(empty)",
         use_json_mode: bool = False,
         call_id: str = "gen",
-        log_dir: Optional[str] = None
+        log_dir: Optional[str] = None,
+        sleep_seconds: Optional[float] = None,
+        retries_on_timeout: Optional[int] = None,
+        images: Optional[List[Dict[str, Any]]] = None,
+        max_tokens_override: Optional[int] = None,
+        enable_thinking: bool = False,
     ) -> Tuple[str, List[str], Dict[str, Any]]:
         """
         Generate an answer to a question using the playbook.
-        
+
         Args:
             question: The question to answer
             playbook: The current playbook content
@@ -54,13 +59,21 @@ class Generator:
             use_json_mode: Whether to use JSON mode
             call_id: Unique identifier for this call
             log_dir: Directory for logging
-            
+            sleep_seconds: Base sleep time between retries
+            retries_on_timeout: Maximum number of retries for timeouts/rate limits
+            images: Optional list of OpenAI content blocks for multimodal input
+            max_tokens_override: Override max_tokens for this call (e.g., higher for multimodal)
+            enable_thinking: Whether to enable Qwen3 thinking mode (default False)
+
         Returns:
             Tuple of (full_response, bullet_ids_used, call_info)
         """
+        # Use override if provided, otherwise use instance default
+        effective_max_tokens = max_tokens_override if max_tokens_override is not None else self.max_tokens
+
         # Format the prompt
         prompt = self.prompt_template.format(playbook, reflection, question, context)
-        
+
         response, call_info = timed_llm_call(
             self.api_client,
             self.api_provider,
@@ -68,9 +81,13 @@ class Generator:
             prompt,
             role="generator",
             call_id=call_id,
-            max_tokens=self.max_tokens,
+            max_tokens=effective_max_tokens,
             log_dir=log_dir,
-            use_json_mode=use_json_mode
+            sleep_seconds=sleep_seconds,
+            retries_on_timeout=retries_on_timeout,
+            use_json_mode=use_json_mode,
+            images=images,
+            enable_thinking=enable_thinking,
         )
         
         # Extract bullet IDs if using retrieval and reason mode

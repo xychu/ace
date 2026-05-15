@@ -170,7 +170,8 @@ class ACE:
         val_samples: Optional[List[Dict[str, Any]]] = None,
         test_samples: Optional[List[Dict[str, Any]]] = None,
         data_processor = None,
-        config: Dict[str, Any] = None
+        config: Dict[str, Any] = None,
+        resume: bool = False,
     ) -> Dict[str, Any]:
         """
         Main entrypoint for running ACE system in different modes.
@@ -274,7 +275,8 @@ class ACE:
                 save_path=save_path,
                 usage_log_path=usage_log_path,
                 playbook_dir=playbook_dir,
-                log_dir=log_dir
+                log_dir=log_dir,
+                resume=resume,
             )
             results['training_results'] = training_results
             
@@ -418,7 +420,15 @@ class ACE:
             }, f, indent=2)
         
         return test_results
-    
+
+    def _evaluate_val(self, data_processor, val_samples, log_dir, test_workers, use_json_mode):
+        """Hook for validation evaluation during training. Override in subclass for custom logic."""
+        return evaluate_test_set(
+            data_processor, self.generator, self.playbook,
+            val_samples, self.max_tokens, log_dir,
+            max_workers=test_workers, use_json_mode=use_json_mode
+        )
+
     def _train_single_sample(
         self,
         task_dict: Dict[str, Any],
@@ -638,7 +648,8 @@ class ACE:
         save_path: str,
         usage_log_path: str,
         playbook_dir: str,
-        log_dir: str
+        log_dir: str,
+        resume: bool = False,
     ) -> Dict[str, Any]:
         """
         Run offline training
@@ -673,6 +684,27 @@ class ACE:
         best_accuracy = 0.0
         self.best_playbook = self.playbook
 
+        # Resume from checkpoint if exists
+        resume_epoch = 1
+        resume_step = 0
+        checkpoint_path = os.path.join(save_path, "checkpoint.json")
+        if resume and os.path.exists(checkpoint_path):
+            with open(checkpoint_path) as f:
+                ckpt = json.load(f)
+            self.playbook = ckpt["playbook"]
+            self.next_global_id = ckpt["next_global_id"]
+            self.best_playbook = ckpt["best_playbook"]
+            best_accuracy = ckpt["best_accuracy"]
+            results = ckpt["results"]
+            pre_train_post_train_results = ckpt["pre_train_post_train_results"]
+            error_logs = ckpt["error_logs"]
+            resume_epoch = ckpt["epoch"]
+            resume_step = ckpt["step"]
+            print(f"Resuming from epoch {resume_epoch}, step {resume_step}")
+            print(f"  Playbook length: {len(self.playbook)} chars")
+            print(f"  Best accuracy: {best_accuracy:.3f}")
+            print(f"  Next global ID: {self.next_global_id}")
+
         print(f"Total epochs: {num_epochs}")
         print(f"Train samples per epoch: {len(train_samples)}")
         print(f"Val samples: {len(val_samples)}")
@@ -692,6 +724,13 @@ class ACE:
             
             for step, task_dict in enumerate(train_samples):
                 step += 1
+
+                # Skip completed steps when resuming
+                if epoch < resume_epoch:
+                    continue
+                if epoch == resume_epoch and step <= resume_step:
+                    continue
+
                 print(f"\n--- Step {step}/{len(train_samples)} ---")
                 
                 target = task_dict.get("target", "")
@@ -724,13 +763,30 @@ class ACE:
                 }
                 pre_train_post_train_results.append(pre_train_post_train_result)
                 
-                # Save intermediate playbook
+                # Save intermediate playbook and checkpoint
                 if step % save_steps == 0:
                     intermediate_path = os.path.join(
                         playbook_dir, f"epoch_{epoch}_step_{step}_playbook.txt"
                     )
                     with open(intermediate_path, "w") as f:
                         f.write(self.playbook)
+
+                    # Save checkpoint for resume
+                    checkpoint = {
+                        "epoch": epoch,
+                        "step": step,
+                        "playbook": self.playbook,
+                        "next_global_id": self.next_global_id,
+                        "best_playbook": self.best_playbook,
+                        "best_accuracy": best_accuracy,
+                        "results": results,
+                        "pre_train_post_train_results": pre_train_post_train_results,
+                        "error_logs": error_logs,
+                        "timestamp": datetime.now().isoformat(),
+                    }
+                    with open(checkpoint_path, "w") as f:
+                        json.dump(checkpoint, f, ensure_ascii=False, indent=2)
+                    print(f"  Saved checkpoint at epoch {epoch}, step {step}")
                 
                 # Periodic evaluation
                 if step % eval_steps == 0:
@@ -749,10 +805,9 @@ class ACE:
                     # Validation evaluation
                     val_results = {}
                     if val_samples:
-                        val_results, val_error_log = evaluate_test_set(
-                            data_processor, self.generator, self.playbook, 
-                            val_samples, self.max_tokens, log_dir, 
-                            max_workers=test_workers, use_json_mode=use_json_mode
+                        val_results, val_error_log = self._evaluate_val(
+                            data_processor, val_samples, log_dir,
+                            test_workers, use_json_mode
                         )
                     
                     result = {
@@ -823,7 +878,12 @@ class ACE:
         best_playbook_path = os.path.join(save_path, f"best_playbook.txt")
         with open(best_playbook_path, "w") as f:
             f.write(self.best_playbook)
-        
+
+        # Clean up checkpoint on successful completion
+        if os.path.exists(checkpoint_path):
+            os.remove(checkpoint_path)
+            print("Removed checkpoint (training complete)")
+
         print(f"\n{'='*60}")
         print(f"OFFLINE TRAINING COMPLETE")
         print(f"{'='*60}")
