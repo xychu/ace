@@ -222,11 +222,19 @@ class Curator:
             if op_type not in ["ADD", "UPDATE", "MERGE", "DELETE", "CREATE_META"]:
                 print(f"Warning: Operation type '{op_type}' may not be fully supported")
             
-            # Validate ADD operation structure
+            # Validate operation structure
             if op_type == "ADD":
                 required_fields = {"type", "section", "content"}
                 missing_fields = required_fields - set(op.keys())
                 if missing_fields:
                     raise ValueError(f"ADD operation {i} missing fields: {list(missing_fields)}")
+            elif op_type == "DELETE":
+                if "bullet_id" not in op:
+                    raise ValueError(f"DELETE operation {i} missing required 'bullet_id' field")
+            elif op_type == "UPDATE":
+                required_fields = {"type", "bullet_id", "content"}
+                missing_fields = required_fields - set(op.keys())
+                if missing_fields:
+                    raise ValueError(f"UPDATE operation {i} missing fields: {list(missing_fields)}")
         
         return operations_info

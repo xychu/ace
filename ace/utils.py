@@ -57,7 +57,7 @@ def initialize_clients(api_provider):
     return generator_client, reflector_client, curator_client
 
 def get_section_slug(section_name):
-    """Convert section name to slug format (3-5 chars)"""
+    """Convert section name to slug format (3-6 chars)"""
     # Common section mappings - updated to match original sections
     slug_map = {
         "financial_strategies_and_insights": "fin",
@@ -67,7 +67,14 @@ def get_section_slug(section_name):
         "problem_solving_heuristics": "prob",
         "context_clues_and_indicators": "ctx",
         "others": "misc",
-        "meta_strategies": "meta"
+        "meta_strategies": "meta",
+        # CoC domain sections — must match seed bullet ID format
+        "driving_strategies": "drivin",
+        "scene_patterns": "scenep",
+        "common_mistakes": "common",
+        "decision_heuristics": "decisi",
+        "factor_identification": "factor",
+        "temporal_reasoning": "tempor",
     }
     
     # Clean and convert to snake_case

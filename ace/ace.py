@@ -134,18 +134,65 @@ class ACE:
             'bulletpoint_analyzer_threshold': config.get('bulletpoint_analyzer_threshold', 0.90)
         }
     
-    def _setup_paths(self, save_dir: str, task_name: str, mode: str) -> Tuple[str, str]:
+    def _setup_paths(self, save_dir: str, task_name: str, mode: str, resume: bool = False, resume_from: Optional[str] = None) -> Tuple[str, str]:
         """
         Setup logging paths and directories.
-        
+
         Args:
             save_dir: Base path for saving results
             task_name: task name
             mode: 'offline', 'online', or 'eval_only'
-            
+            resume: If True, look for existing checkpoint instead of creating new folder
+            resume_from: Specific run directory to resume from (absolute or relative to save_dir)
+
         Returns:
-            Tuple of (usage_log_path, playbook_dir)
+            Tuple of (save_path, log_dir) or (save_path, usage_log_path, playbook_dir, log_dir)
         """
+        # Resume from specific directory
+        if resume_from:
+            # Handle absolute or relative path
+            if os.path.isabs(resume_from):
+                save_path = resume_from
+            else:
+                save_path = os.path.join(save_dir, resume_from)
+
+            if not os.path.isdir(save_path):
+                print(f"[RESUME] Directory not found: {save_path}, starting fresh")
+            elif not os.path.exists(os.path.join(save_path, "checkpoint.json")):
+                print(f"[RESUME] No checkpoint.json in {save_path}, starting fresh")
+            else:
+                log_dir = os.path.join(save_path, "detailed_llm_logs")
+                os.makedirs(log_dir, exist_ok=True)
+                print(f"[RESUME] Using specified directory: {save_path}")
+                if mode == "eval_only":
+                    return save_path, log_dir
+                usage_log_path = os.path.join(save_path, "bullet_usage_log.jsonl")
+                playbook_dir = os.path.join(save_path, "intermediate_playbooks")
+                os.makedirs(playbook_dir, exist_ok=True)
+                return save_path, usage_log_path, playbook_dir, log_dir
+
+        # When resuming (auto-detect), find the latest run directory with checkpoint.json
+        elif resume and os.path.isdir(save_dir):
+            run_dirs = sorted(
+                [d for d in os.listdir(save_dir)
+                 if d.startswith("ace_run_") and os.path.isdir(os.path.join(save_dir, d))],
+                reverse=True  # Latest first (timestamp-sorted names)
+            )
+            for run_dir in run_dirs:
+                candidate = os.path.join(save_dir, run_dir)
+                if os.path.exists(os.path.join(candidate, "checkpoint.json")):
+                    save_path = candidate
+                    log_dir = os.path.join(save_path, "detailed_llm_logs")
+                    os.makedirs(log_dir, exist_ok=True)
+                    print(f"[RESUME] Found checkpoint in: {save_path}")
+                    if mode == "eval_only":
+                        return save_path, log_dir
+                    usage_log_path = os.path.join(save_path, "bullet_usage_log.jsonl")
+                    playbook_dir = os.path.join(save_path, "intermediate_playbooks")
+                    os.makedirs(playbook_dir, exist_ok=True)
+                    return save_path, usage_log_path, playbook_dir, log_dir
+            print(f"[RESUME] No checkpoint found in {save_dir}, starting fresh")
+
         # Create timestamped run folder
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         run_folder = f"ace_run_{timestamp}_{task_name}_{mode}"
@@ -160,7 +207,7 @@ class ACE:
         usage_log_path = os.path.join(save_path, "bullet_usage_log.jsonl")
         playbook_dir = os.path.join(save_path, "intermediate_playbooks")
         os.makedirs(playbook_dir, exist_ok=True)
-        
+
         return save_path, usage_log_path, playbook_dir, log_dir
     
     def run(
@@ -172,10 +219,11 @@ class ACE:
         data_processor = None,
         config: Dict[str, Any] = None,
         resume: bool = False,
+        resume_from: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Main entrypoint for running ACE system in different modes.
-        
+
         Args:
             mode: Run mode - 'offline', 'online', or 'eval_only'
             train_samples: Training samples (required for offline mode)
@@ -183,6 +231,8 @@ class ACE:
             test_samples: Test samples (required for online and eval_only modes)
             data_processor: Data processor instance for the task
             config: Configuration dictionary
+            resume: Resume from latest checkpoint in save_dir
+            resume_from: Resume from specific run directory (absolute or relative path)
             
         Returns:
             Dictionary with results depending on the mode
@@ -204,15 +254,18 @@ class ACE:
         config_params = self._extract_config_params(config)
         task_name = config_params['task_name']
         save_dir = config_params['save_dir']
-        
+
+        # Resume logic: resume_from takes precedence over resume
+        should_resume = resume or resume_from is not None
+
         # Setup paths based on mode
         if mode == 'eval_only':
-            save_path, log_dir = self._setup_paths(save_dir, task_name, mode)
+            save_path, log_dir = self._setup_paths(save_dir, task_name, mode, resume=should_resume, resume_from=resume_from)
             usage_log_path = None
             playbook_dir = None
         else:
-            save_path, usage_log_path, playbook_dir, log_dir = self._setup_paths(save_dir, task_name, mode)
-        
+            save_path, usage_log_path, playbook_dir, log_dir = self._setup_paths(save_dir, task_name, mode, resume=should_resume, resume_from=resume_from)
+
         # Save configuration
         config_path = os.path.join(save_path, "run_config.json")
         with open(config_path, "w") as f:
@@ -276,7 +329,7 @@ class ACE:
                 usage_log_path=usage_log_path,
                 playbook_dir=playbook_dir,
                 log_dir=log_dir,
-                resume=resume,
+                resume=should_resume,
             )
             results['training_results'] = training_results
             
@@ -614,6 +667,11 @@ class ACE:
                     threshold=self.bulletpoint_analyzer_threshold,
                     merge=True
                 )
+
+            # Prune playbook if over token budget
+            if count_tokens(self.playbook) > token_budget:
+                print(f"  Playbook over budget ({count_tokens(self.playbook)} > {token_budget}), pruning...")
+                self.playbook = prune_playbook(self.playbook, token_budget, count_tokens)
         
         # STEP 4: Post-curator generation
         gen_response, _, _ = self.generator.generate(

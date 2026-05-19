@@ -95,24 +95,22 @@ def update_bullet_counts(playbook_text, bullet_tags):
 
 def apply_curator_operations(playbook_text, operations, next_id):
     """
-    Apply curator operations to playbook
-    
-    TODO: Future Operations (not implemented yet)
-    - UPDATE: Rewrite existing bullets to be more accurate or comprehensive
-    - MERGE: Combine related bullets into stronger ones  
-    - CREATE_META: Add high-level strategy sections
-    - DELETE: Remove outdated or incorrect bullets (if needed)
+    Apply curator operations to playbook.
+
+    Supported operations:
+    - ADD: Add a new bullet to a section
+    - DELETE: Remove a bullet by ID
+    - UPDATE: Replace a bullet's content by ID (preserves helpful/harmful counts)
     """
     lines = playbook_text.strip().split('\n')
-    
+
     # Build section map
     sections = {}
     current_section = "general"
-    section_line_map = {}  # Track which line each section header is on
-    
+    section_line_map = {}
+
     for i, line in enumerate(lines):
         if line.strip().startswith('##'):
-            # Extract section name and normalize it
             section_header = line.strip()[2:].strip()
             current_section = section_header.lower().replace(' ', '_').replace('&', 'and')
             section_line_map[current_section] = i
@@ -120,99 +118,106 @@ def apply_curator_operations(playbook_text, operations, next_id):
                 sections[current_section] = []
         elif line.strip():
             sections[current_section].append((i, line))
-    
+
     # Process operations
     bullets_to_add = []
-    
+    bullets_to_delete = set()
+    bullets_to_update = {}  # bullet_id -> new_content
+
     for op in operations:
         op_type = op['type']
-        
-        # TODO: Future operation types (not implemented yet)
-        # elif op_type == 'UPDATE':
-        #     bullet_id = op.get('bullet_id', '')
-                    #     new_content = op.get('content', '')
-            #     bullets_to_update[bullet_id] = new_content
-        # elif op_type == 'MERGE':
-        #     source_ids = op.get('source_ids', [])
-        #     bullets_to_delete.update(source_ids)
-        #     # Add merged bullet logic here
-        # elif op_type == 'CREATE_META':
-        #     section_name = op.get('section_name', 'META_STRATEGIES')
-        #     # Add meta section creation logic here
-        
+
         if op_type == 'ADD':
-            # Normalize section name from operation
             section_raw = op.get('section', 'general')
             section = section_raw.lower().replace(' ', '_').replace('&', 'and')
-            
-            # Check if section exists, if not use 'others'
+
             if section not in sections and section != 'general':
                 print(f"Warning: Section '{section_raw}' not found, adding to OTHERS")
                 section = 'others'
-            
+
             slug = get_section_slug(section)
             new_id = f"{slug}-{next_id:05d}"
             next_id += 1
-            
+
             content = op.get('content', '')
-            
+            # Clean ID pollution from content
+            content = re.sub(r'\[[\w]+-\d{5}\]\s*helpful=\d+\s*harmful=\d+\s*::\s*', '', content)
+            content = re.sub(r'\[[\w]+-\d{5}\]\s*', '', content)
+            content = content.strip()
+
             new_line = format_playbook_line(new_id, 0, 0, content)
             bullets_to_add.append((section, new_line))
             print(f"  Added bullet {new_id} to section {section}")
-            
 
-    
-    # Rebuild playbook
+        elif op_type == 'DELETE':
+            bullet_id = op.get('bullet_id', '')
+            if bullet_id:
+                bullets_to_delete.add(bullet_id)
+                print(f"  Marked bullet {bullet_id} for deletion")
+
+        elif op_type == 'UPDATE':
+            bullet_id = op.get('bullet_id', '')
+            new_content = op.get('content', '')
+            if bullet_id and new_content:
+                # Clean ID pollution from content
+                new_content = re.sub(r'\[[\w]+-\d{5}\]\s*helpful=\d+\s*harmful=\d+\s*::\s*', '', new_content)
+                new_content = re.sub(r'\[[\w]+-\d{5}\]\s*', '', new_content)
+                bullets_to_update[bullet_id] = new_content.strip()
+                print(f"  Marked bullet {bullet_id} for update")
+
+    # Rebuild playbook — filter deleted, update content
     new_lines = []
     for line in lines:
         parsed = parse_playbook_line(line)
         if parsed:
-            new_lines.append(line)
-        else:
-            new_lines.append(line)
-    
+            if parsed['id'] in bullets_to_delete:
+                continue  # Skip deleted bullets
+            if parsed['id'] in bullets_to_update:
+                new_line = format_playbook_line(
+                    parsed['id'], parsed['helpful'], parsed['harmful'],
+                    bullets_to_update[parsed['id']]
+                )
+                new_lines.append(new_line)
+                continue
+        new_lines.append(line)
+
     # Add new bullets to appropriate sections
     final_lines = []
     current_section = None
-    
+
     for line in new_lines:
         if line.strip().startswith('##'):
-            # Before moving to new section, add any bullets for current section
             if current_section:
                 section_adds = [b for s, b in bullets_to_add if s == current_section]
                 final_lines.extend(section_adds)
-                # Clear added bullets
                 bullets_to_add = [(s, b) for s, b in bullets_to_add if s != current_section]
-            
+
             section_header = line.strip()[2:].strip()
             current_section = section_header.lower().replace(' ', '_').replace('&', 'and')
         final_lines.append(line)
-    
+
     # Add remaining bullets to current section
     if current_section:
         section_adds = [b for s, b in bullets_to_add if s == current_section]
         final_lines.extend(section_adds)
         bullets_to_add = [(s, b) for s, b in bullets_to_add if s != current_section]
-    
+
     # If there are still bullets to add (for sections that don't exist), add them to OTHERS
     if bullets_to_add:
         print(f"Warning: {len(bullets_to_add)} bullets have no matching section, adding to OTHERS")
         others_bullets = [b for s, b in bullets_to_add]
-        # Find OTHERS section
         others_idx = -1
         for i, line in enumerate(final_lines):
             if line.strip() == "## OTHERS":
                 others_idx = i
                 break
-        
+
         if others_idx >= 0:
-            # Insert after OTHERS header
             for i, bullet in enumerate(others_bullets):
                 final_lines.insert(others_idx + 1 + i, bullet)
         else:
-            # Append to end
             final_lines.extend(others_bullets)
-    
+
     return '\n'.join(final_lines), next_id
 
 def get_playbook_stats(playbook_text):
@@ -252,6 +257,87 @@ def get_playbook_stats(playbook_text):
             stats['by_section'][current_section]['harmful'] += parsed['harmful']
     
     return stats
+
+
+# Seed bullet prefixes (from coc_playbook.py SEED_BULLETS section names)
+SEED_SLUG_PREFIXES = {'drivin', 'scenep', 'common', 'decisi', 'factor', 'tempor'}
+
+# Seed bullet counts per section (from coc_playbook.py SEED_BULLETS)
+SEED_COUNTS = {
+    'drivin': 3, 'scenep': 3, 'common': 3, 'decisi': 3, 'factor': 3, 'tempor': 3,
+}
+
+
+def prune_playbook(playbook_text: str, token_budget: int, count_tokens_fn) -> str:
+    """Prune playbook when it exceeds token_budget.
+
+    Strategy:
+    1. Remove problematic bullets (harmful >= helpful, harmful > 0)
+    2. Remove unused non-seed bullets (helpful=0, harmful=0) from the end
+    3. Repeat until token count <= budget
+
+    Seed bullets are never pruned.
+    """
+    current_tokens = count_tokens_fn(playbook_text)
+    if current_tokens <= token_budget:
+        return playbook_text
+
+    lines = playbook_text.strip().split('\n')
+
+    # Parse all bullets with their line indices
+    bullets = []  # (line_idx, parsed)
+    for i, line in enumerate(lines):
+        parsed = parse_playbook_line(line)
+        if parsed:
+            bullets.append((i, parsed))
+
+    def is_seed(parsed):
+        bullet_id = parsed['id']
+        parts = bullet_id.rsplit('-', 1)
+        if len(parts) != 2:
+            return False
+        prefix, num_str = parts
+        if prefix not in SEED_SLUG_PREFIXES:
+            return False
+        try:
+            num = int(num_str)
+        except ValueError:
+            return False
+        return num <= SEED_COUNTS.get(prefix, 0)
+
+    # Phase 1: collect removable bullets by priority
+    problematic = []  # harmful >= helpful, harmful > 0
+    unused = []       # helpful=0, harmful=0, non-seed
+    for idx, (line_idx, parsed) in enumerate(bullets):
+        if is_seed(parsed):
+            continue
+        if parsed['harmful'] > 0 and parsed['harmful'] >= parsed['helpful']:
+            problematic.append(idx)
+        elif parsed['helpful'] == 0 and parsed['harmful'] == 0:
+            unused.append(idx)
+
+    # Remove from end (most recently added first) for unused
+    unused.reverse()
+
+    # Indices to remove
+    to_remove = set()
+
+    # Try removing problematic first, then unused
+    for bullet_idx in problematic + unused:
+        to_remove.add(bullet_idx)
+        removed_line_indices = {bullets[i][0] for i in to_remove}
+        new_lines = [line for i, line in enumerate(lines) if i not in removed_line_indices]
+        new_text = '\n'.join(new_lines)
+        if count_tokens_fn(new_text) <= token_budget:
+            print(f"  Pruned {len(to_remove)} bullets ({current_tokens} -> {count_tokens_fn(new_text)} tokens)")
+            return new_text
+
+    # If still over budget after removing all candidates, return what we have
+    removed_line_indices = {bullets[i][0] for i in to_remove}
+    new_lines = [line for i, line in enumerate(lines) if i not in removed_line_indices]
+    new_text = '\n'.join(new_lines)
+    print(f"  Pruned {len(to_remove)} bullets (still over budget: {count_tokens_fn(new_text)} tokens)")
+    return new_text
 
 def extract_json_from_text(text, json_key=None):
     """Extract JSON object from text, handling various formats"""
